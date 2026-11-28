@@ -13,8 +13,11 @@ void SceneMesh::cleanup() {
     if (worldVAO) { glDeleteVertexArrays(1, &worldVAO); worldVAO = 0; }
     if (dustVBO)  { glDeleteBuffers(1, &dustVBO); dustVBO = 0; }
     if (dustVAO)  { glDeleteVertexArrays(1, &dustVAO); dustVAO = 0; }
+    if (volVBO)   { glDeleteBuffers(1, &volVBO); volVBO = 0; }
+    if (volVAO)   { glDeleteVertexArrays(1, &volVAO); volVAO = 0; }
     vertexCount = 0;
     dustCount = 0;
+    volVertCount = 0;
 }
 
 void SceneMesh::addQuad(std::vector<SceneVertex>& verts,
@@ -330,6 +333,18 @@ void SceneMesh::buildFromMap(const BackroomsMap& map, unsigned int seed) {
                 addQuad(verts, {x0, y00, z0 + eps + 0.012f}, {x1, y10, z0 + eps + 0.012f},
                         {x1, y10 + baseH, z0 + eps + 0.012f}, {x0, y00 + baseH, z0 + eps + 0.012f},
                         {0, 0}, {S, 0}, {S, baseH}, {0, baseH}, MAT_BASEBOARD, 0.0f);
+                // Human-scale wall electrical outlet or light switch on selected flat walls
+                if (c.type != CellType::RAMP && ((gx * 7 + gz * 13) % 5 == 0)) {
+                    bool isSwitch = ((gx + gz) % 2 == 0);
+                    float wy = isSwitch ? (y00 + 1.24f) : (y00 + 0.36f);
+                    float wx = x0 + (isSwitch ? 0.65f : S * 0.5f);
+                    float hw = isSwitch ? 0.045f : 0.055f;
+                    float hh = isSwitch ? 0.070f : 0.075f;
+                    addQuad(verts,
+                            {wx - hw, wy - hh, z0 + eps + 0.015f}, {wx + hw, wy - hh, z0 + eps + 0.015f},
+                            {wx + hw, wy + hh, z0 + eps + 0.015f}, {wx - hw, wy + hh, z0 + eps + 0.015f},
+                            {0, 0}, {1, 0}, {1, 1}, {0, 1}, MAT_WALL_OUTLET, isSwitch ? 1.0f : 0.0f);
+                }
             }
             // DIR_SOUTH (z = z1 - eps, inward -Z)
             if (!map.isOpenEdge(gx, gz, DIR_SOUTH)) {
@@ -338,6 +353,14 @@ void SceneMesh::buildFromMap(const BackroomsMap& map, unsigned int seed) {
                 addQuad(verts, {x1, y11, z1 - eps - 0.012f}, {x0, y01, z1 - eps - 0.012f},
                         {x0, y01 + baseH, z1 - eps - 0.012f}, {x1, y11 + baseH, z1 - eps - 0.012f},
                         {0, 0}, {S, 0}, {S, baseH}, {0, baseH}, MAT_BASEBOARD, 0.0f);
+                if (c.type != CellType::RAMP && ((gx * 11 + gz * 5) % 6 == 0)) {
+                    float wy = y01 + 0.36f;
+                    float wx = x0 + S * 0.5f;
+                    addQuad(verts,
+                            {wx + 0.055f, wy - 0.075f, z1 - eps - 0.015f}, {wx - 0.055f, wy - 0.075f, z1 - eps - 0.015f},
+                            {wx - 0.055f, wy + 0.075f, z1 - eps - 0.015f}, {wx + 0.055f, wy + 0.075f, z1 - eps - 0.015f},
+                            {0, 0}, {1, 0}, {1, 1}, {0, 1}, MAT_WALL_OUTLET, 0.0f);
+                }
             }
             // DIR_WEST (x = x0 + eps, inward +X)
             if (!map.isOpenEdge(gx, gz, DIR_WEST)) {
@@ -354,6 +377,29 @@ void SceneMesh::buildFromMap(const BackroomsMap& map, unsigned int seed) {
                 addQuad(verts, {x1 - eps - 0.012f, y10, z0}, {x1 - eps - 0.012f, y11, z1},
                         {x1 - eps - 0.012f, y11 + baseH, z1}, {x1 - eps - 0.012f, y10 + baseH, z0},
                         {0, 0}, {S, 0}, {S, baseH}, {0, baseH}, MAT_BASEBOARD, 0.0f);
+            }
+
+            // Iconic Backrooms overhead partition lintel headers at Room <-> Corridor transitions
+            // (drops 0.45m from ceiling: visually breaks uniform tunnel silhouette, zero walking obstruction)
+            if (c.type == CellType::ROOM) {
+                float beamDrop = 0.44f;
+                float beamThick = 0.16f;
+                if (map.isOpenEdge(gx, gz, DIR_EAST) && map.at(gx + 1, gz).type == CellType::FLAT) {
+                    addBox(verts, {x1 - beamThick * 0.5f, c10 - beamDrop, z0 + eps},
+                           {x1 + beamThick * 0.5f, c10, z1 - eps}, MAT_WALLPAPER, wallAux);
+                }
+                if (map.isOpenEdge(gx, gz, DIR_WEST) && map.at(gx - 1, gz).type == CellType::FLAT) {
+                    addBox(verts, {x0 - beamThick * 0.5f, c00 - beamDrop, z0 + eps},
+                           {x0 + beamThick * 0.5f, c00, z1 - eps}, MAT_WALLPAPER, wallAux);
+                }
+                if (map.isOpenEdge(gx, gz, DIR_NORTH) && map.at(gx, gz - 1).type == CellType::FLAT) {
+                    addBox(verts, {x0 + eps, c00 - beamDrop, z0 - beamThick * 0.5f},
+                           {x1 - eps, c00, z0 + beamThick * 0.5f}, MAT_WALLPAPER, wallAux);
+                }
+                if (map.isOpenEdge(gx, gz, DIR_SOUTH) && map.at(gx, gz + 1).type == CellType::FLAT) {
+                    addBox(verts, {x0 + eps, c01 - beamDrop, z1 - beamThick * 0.5f},
+                           {x1 - eps, c01, z1 + beamThick * 0.5f}, MAT_WALLPAPER, wallAux);
+                }
             }
 
             // Ceiling fluorescent fixture aligned 1:1 with LightSource
@@ -448,8 +494,67 @@ void SceneMesh::buildFromMap(const BackroomsMap& map, unsigned int seed) {
 
     glBindVertexArray(0);
 
+    // Build soft downward volumetric fluorescent haze cones under active ceiling fixtures
+    std::vector<VolumetricVertex> vol;
+    auto pushVolQuad = [&](const glm::vec3& t0, const glm::vec3& t1,
+                           const glm::vec3& b1, const glm::vec3& b0,
+                           const glm::vec3& col, float topAlpha, float phase) {
+        vol.push_back({ t0, col, {0.0f, 0.0f}, topAlpha, phase });
+        vol.push_back({ t1, col, {1.0f, 0.0f}, topAlpha, phase });
+        vol.push_back({ b1, col, {1.0f, 1.0f}, topAlpha, phase });
+        vol.push_back({ t0, col, {0.0f, 0.0f}, topAlpha, phase });
+        vol.push_back({ b1, col, {1.0f, 1.0f}, topAlpha, phase });
+        vol.push_back({ b0, col, {0.0f, 1.0f}, topAlpha, phase });
+    };
+
+    for (const auto& l : map.getLights()) {
+        if (l.intensity <= 0.05f || l.mode == 3) continue;
+        glm::vec2 ctr = map.cellCenterXZ(l.gx, l.gz);
+        float topY = map.getCeilingHeight(ctr.x, ctr.y) - 0.07f;
+        float botY = topY - 1.50f;
+        float tw = 0.62f, td = 0.30f;
+        float bw = 1.35f, bd = 0.96f;
+        float ph = (l.mode == 1) ? std::max(l.phase, 0.1f) : 0.0f;
+        float alpha = 0.044f;
+
+        glm::vec3 t0(ctr.x - tw, topY, ctr.y - td);
+        glm::vec3 t1(ctr.x + tw, topY, ctr.y - td);
+        glm::vec3 t2(ctr.x + tw, topY, ctr.y + td);
+        glm::vec3 t3(ctr.x - tw, topY, ctr.y + td);
+
+        glm::vec3 b0(ctr.x - bw, botY, ctr.y - bd);
+        glm::vec3 b1(ctr.x + bw, botY, ctr.y - bd);
+        glm::vec3 b2(ctr.x + bw, botY, ctr.y + bd);
+        glm::vec3 b3(ctr.x - bw, botY, ctr.y + bd);
+
+        pushVolQuad(t0, t1, b1, b0, l.color, alpha, ph);
+        pushVolQuad(t1, t2, b2, b1, l.color, alpha, ph);
+        pushVolQuad(t2, t3, b3, b2, l.color, alpha, ph);
+        pushVolQuad(t3, t0, b0, b3, l.color, alpha, ph);
+    }
+
+    volVertCount = vol.size();
+    glGenVertexArrays(1, &volVAO);
+    glGenBuffers(1, &volVBO);
+    glBindVertexArray(volVAO);
+    glBindBuffer(GL_ARRAY_BUFFER, volVBO);
+    glBufferData(GL_ARRAY_BUFFER, static_cast<GLsizeiptr>(vol.size() * sizeof(VolumetricVertex)), vol.data(), GL_STATIC_DRAW);
+
+    glVertexAttribPointer(0, 3, GL_FLOAT, GL_FALSE, sizeof(VolumetricVertex), reinterpret_cast<void*>(offsetof(VolumetricVertex, pos)));
+    glEnableVertexAttribArray(0);
+    glVertexAttribPointer(1, 3, GL_FLOAT, GL_FALSE, sizeof(VolumetricVertex), reinterpret_cast<void*>(offsetof(VolumetricVertex, color)));
+    glEnableVertexAttribArray(1);
+    glVertexAttribPointer(2, 2, GL_FLOAT, GL_FALSE, sizeof(VolumetricVertex), reinterpret_cast<void*>(offsetof(VolumetricVertex, uv)));
+    glEnableVertexAttribArray(2);
+    glVertexAttribPointer(3, 1, GL_FLOAT, GL_FALSE, sizeof(VolumetricVertex), reinterpret_cast<void*>(offsetof(VolumetricVertex, alpha)));
+    glEnableVertexAttribArray(3);
+    glVertexAttribPointer(4, 1, GL_FLOAT, GL_FALSE, sizeof(VolumetricVertex), reinterpret_cast<void*>(offsetof(VolumetricVertex, phase)));
+    glEnableVertexAttribArray(4);
+    glBindVertexArray(0);
+
     std::cout << "[SceneMesh] Built " << vertexCount << " world vertices ("
-              << (vertexCount / 3) << " triangles) and " << dustCount << " dust motes." << std::endl;
+              << (vertexCount / 3) << " triangles), " << dustCount
+              << " dust motes, and " << (volVertCount / 6) << " volumetric haze planes." << std::endl;
 }
 
 void SceneMesh::drawWorld() const {
@@ -463,5 +568,12 @@ void SceneMesh::drawDust() const {
     if (!dustVAO || dustCount == 0) return;
     glBindVertexArray(dustVAO);
     glDrawArrays(GL_POINTS, 0, static_cast<GLsizei>(dustCount));
+    glBindVertexArray(0);
+}
+
+void SceneMesh::drawVolumetrics() const {
+    if (!volVAO || volVertCount == 0) return;
+    glBindVertexArray(volVAO);
+    glDrawArrays(GL_TRIANGLES, 0, static_cast<GLsizei>(volVertCount));
     glBindVertexArray(0);
 }

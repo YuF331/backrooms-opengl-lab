@@ -3,6 +3,8 @@
 #ifdef _WIN32
 #define GLFW_EXPOSE_NATIVE_WIN32
 #include <GLFW/glfw3native.h>
+#undef APIENTRY
+#define WIN32_LEAN_AND_MEAN
 #include <windows.h>
 #include <imm.h>
 #endif
@@ -38,6 +40,7 @@ static float gLastX = 640.0f;
 static float gLastY = 360.0f;
 static bool gMouseCaptured = true;
 static bool gFlashlightOn = false;
+static bool gVHSMode = true;
 static bool gRequestRegen = false;
 static bool gRequestScreenshot = false;
 static bool gRequestJump = false;
@@ -131,6 +134,8 @@ static void keyCallback(GLFWwindow* window, int key, int /*scancode*/, int actio
         glfwSetWindowShouldClose(window, true);
     } else if (key == GLFW_KEY_F) {
         gFlashlightOn = !gFlashlightOn;
+    } else if (key == GLFW_KEY_V) {
+        gVHSMode = !gVHSMode;
     } else if (key == GLFW_KEY_R) {
         gRequestRegen = true;
     } else if (key == GLFW_KEY_F2) {
@@ -211,14 +216,17 @@ static void uploadLights(const Shader& sceneShader, const BackroomsMap& map, con
 
 static void renderFullFrame(const Shader& sceneShader,
                             const Shader& particleShader,
+                            const Shader& volumetricShader,
                             const Shader& postShader,
                             const SceneMesh& mesh,
                             MinimapRenderer& minimap,
                             const BackroomsMap& map,
                             GLuint screenVAO,
                             float timeSec,
-                            bool flashlightOn) {
-    // 1. Render 3D world + dust motes into HDR offscreen FBO
+                            bool flashlightOn,
+                            bool vhsMode,
+                            float cameraRollDeg) {
+    // 1. Render 3D world + volumetric fluorescent cones + dust motes into HDR offscreen FBO
     glBindFramebuffer(GL_FRAMEBUFFER, gFBO);
     glViewport(0, 0, gWidth, gHeight);
     glEnable(GL_DEPTH_TEST);
@@ -234,7 +242,8 @@ static void renderFullFrame(const Shader& sceneShader,
     glClearColor(fogColor.r, fogColor.g, fogColor.b, 1.0f);
     glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
 
-    glm::mat4 view = gCamera.GetViewMatrix();
+    glm::mat4 view = glm::rotate(glm::mat4(1.0f), glm::radians(cameraRollDeg), glm::vec3(0.0f, 0.0f, 1.0f))
+                     * gCamera.GetViewMatrix();
     glm::mat4 projection = glm::perspective(glm::radians(gCamera.Zoom),
                                             static_cast<float>(gWidth) / static_cast<float>(gHeight),
                                             0.08f, 90.0f);
@@ -253,12 +262,21 @@ static void renderFullFrame(const Shader& sceneShader,
 
     mesh.drawWorld();
 
-    // Drifting dust motes under ceiling fixtures
+    // Soft additive volumetric fluorescent haze cones + drifting dust motes
     glEnable(GL_BLEND);
     glBlendFunc(GL_SRC_ALPHA, GL_ONE);
     glDepthMask(GL_FALSE);
-    glEnable(GL_PROGRAM_POINT_SIZE);
+    glDisable(GL_CULL_FACE);
 
+    volumetricShader.use();
+    volumetricShader.setMat4("uView", view);
+    volumetricShader.setMat4("uProjection", projection);
+    volumetricShader.setVec3("uViewPos", gCamera.Position);
+    volumetricShader.setFloat("uTime", timeSec);
+    volumetricShader.setFloat("uFogDensity", fogDensity);
+    mesh.drawVolumetrics();
+
+    glEnable(GL_PROGRAM_POINT_SIZE);
     particleShader.use();
     particleShader.setMat4("uView", view);
     particleShader.setMat4("uProjection", projection);
@@ -270,7 +288,7 @@ static void renderFullFrame(const Shader& sceneShader,
     glDepthMask(GL_TRUE);
     glDisable(GL_BLEND);
 
-    // 2. Post-processing pass to default framebuffer (ACES tonemap + subtle vignette + fine grain)
+    // 2. Post-processing pass to default framebuffer (HDR bloom + YIQ VHS smear + ACES tonemap + vignette + OSD)
     glBindFramebuffer(GL_FRAMEBUFFER, 0);
     glViewport(0, 0, gWidth, gHeight);
     glDisable(GL_DEPTH_TEST);
@@ -281,6 +299,7 @@ static void renderFullFrame(const Shader& sceneShader,
     postShader.setInt("uSceneTex", 0);
     postShader.setFloat("uTime", timeSec);
     postShader.setVec2("uResolution", glm::vec2(static_cast<float>(gWidth), static_cast<float>(gHeight)));
+    postShader.setBool("uVHSMode", vhsMode);
     glActiveTexture(GL_TEXTURE0);
     glBindTexture(GL_TEXTURE_2D, gColorTex);
 
@@ -356,6 +375,7 @@ int main(int argc, char** argv) {
 
     Shader sceneShader((shaderDir + "/scene.vert").c_str(), (shaderDir + "/scene.frag").c_str());
     Shader particleShader((shaderDir + "/particle.vert").c_str(), (shaderDir + "/particle.frag").c_str());
+    Shader volumetricShader((shaderDir + "/volumetric.vert").c_str(), (shaderDir + "/volumetric.frag").c_str());
     Shader postShader((shaderDir + "/postprocess.vert").c_str(), (shaderDir + "/postprocess.frag").c_str());
 
     MinimapRenderer minimap;
@@ -413,13 +433,13 @@ int main(int argc, char** argv) {
 
             // Render two frames so framebuffer & driver state are fully settled
             for (int f = 0; f < 2; ++f) {
-                renderFullFrame(sceneShader, particleShader, postShader, mesh, minimap, map, screenVAO, t, vp.flashlight);
+                renderFullFrame(sceneShader, particleShader, volumetricShader, postShader, mesh, minimap, map, screenVAO, t, vp.flashlight, gVHSMode, 0.0f);
                 glfwSwapBuffers(window);
                 glfwPollEvents();
             }
 
             // Re-render final frame into backbuffer and read pixels before swap
-            renderFullFrame(sceneShader, particleShader, postShader, mesh, minimap, map, screenVAO, t, vp.flashlight);
+            renderFullFrame(sceneShader, particleShader, volumetricShader, postShader, mesh, minimap, map, screenVAO, t, vp.flashlight, gVHSMode, 0.0f);
             glFinish();
             std::string outPath = (fs::path(captureOutDir) / vp.filename).string();
             ScreenshotUtil::saveFramebufferPNG(outPath, gWidth, gHeight);
@@ -562,8 +582,10 @@ int main(int argc, char** argv) {
                                         floorY + 0.5f,
                                         ceilY - 0.35f);
 
-        renderFullFrame(sceneShader, particleShader, postShader, mesh, minimap, map, screenVAO,
-                        static_cast<float>(now), gFlashlightOn);
+        float camRoll = isGrounded && isMoving ? (std::cos(walkCycle * 0.5f) * 0.55f) : 0.0f;
+
+        renderFullFrame(sceneShader, particleShader, volumetricShader, postShader, mesh, minimap, map, screenVAO,
+                        static_cast<float>(now), gFlashlightOn, gVHSMode, camRoll);
 
         if (gRequestScreenshot) {
             gRequestScreenshot = false;
@@ -592,6 +614,7 @@ int main(int argc, char** argv) {
                   << gCamera.Position.z << ")"
                   << " | " << map.getZoneName(gCamera.Position.x, gCamera.Position.z)
                   << " | [F] Light: " << (gFlashlightOn ? "ON" : "OFF")
+                  << " | [V] VHS: " << (gVHSMode ? "ON" : "OFF")
                   << " | [R] New Map | [F2] Shot | [ESC] Exit";
             glfwSetWindowTitle(window, title.str().c_str());
         }

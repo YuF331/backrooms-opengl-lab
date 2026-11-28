@@ -19,7 +19,8 @@ enum MaterialID {
     MAT_EXIT_SIGN    = 8,
     MAT_PROP_WOOD    = 9,
     MAT_PROP_METAL   = 10,
-    MAT_RAMP_FLOOR   = 11
+    MAT_RAMP_FLOOR   = 11,
+    MAT_WALL_OUTLET  = 12
 };
 
 struct SceneVertex {
@@ -37,6 +38,14 @@ struct DustParticle {
     float brightness;
 };
 
+struct VolumetricVertex {
+    glm::vec3 pos;
+    glm::vec3 color;
+    glm::vec2 uv; // u in [0,1] across width, v in [0,1] top->bottom
+    float alpha;
+    float phase; // >0 for aging-ballast modulated cones
+};
+
 class SceneMesh {
 public:
     SceneMesh() = default;
@@ -48,6 +57,7 @@ public:
     void buildFromMap(const BackroomsMap& map, unsigned int seed);
     void drawWorld() const;
     void drawDust() const;
+    void drawVolumetrics() const;
     void cleanup();
 
     size_t getVertexCount() const { return vertexCount; }
@@ -61,6 +71,10 @@ private:
     GLuint dustVAO = 0;
     GLuint dustVBO = 0;
     size_t dustCount = 0;
+
+    GLuint volVAO = 0;
+    GLuint volVBO = 0;
+    size_t volVertCount = 0;
 
     void addQuad(std::vector<SceneVertex>& verts,
                  const glm::vec3& p0, const glm::vec3& p1,
