@@ -1,5 +1,11 @@
 #include <glad/glad.h>
 #include <GLFW/glfw3.h>
+#ifdef _WIN32
+#define GLFW_EXPOSE_NATIVE_WIN32
+#include <GLFW/glfw3native.h>
+#include <windows.h>
+#include <imm.h>
+#endif
 #include <glm/glm.hpp>
 #include <glm/gtc/matrix_transform.hpp>
 
@@ -34,7 +40,26 @@ static bool gMouseCaptured = true;
 static bool gFlashlightOn = false;
 static bool gRequestRegen = false;
 static bool gRequestScreenshot = false;
+static bool gRequestJump = false;
 static int gManualShotIndex = 1;
+
+static void disableWindowIME(GLFWwindow* window) {
+#ifdef _WIN32
+    HWND hwnd = glfwGetWin32Window(window);
+    if (hwnd) {
+        ImmAssociateContext(hwnd, nullptr);
+        ImmAssociateContextEx(hwnd, nullptr, 0);
+    }
+#else
+    (void)window;
+#endif
+}
+
+static void windowFocusCallback(GLFWwindow* window, int focused) {
+    if (focused == GLFW_TRUE) {
+        disableWindowIME(window);
+    }
+}
 
 static GLuint gFBO = 0;
 static GLuint gColorTex = 0;
@@ -110,6 +135,8 @@ static void keyCallback(GLFWwindow* window, int key, int /*scancode*/, int actio
         gRequestRegen = true;
     } else if (key == GLFW_KEY_F2) {
         gRequestScreenshot = true;
+    } else if (key == GLFW_KEY_SPACE) {
+        gRequestJump = true;
     } else if (key == GLFW_KEY_TAB) {
         gMouseCaptured = !gMouseCaptured;
         glfwSetInputMode(window, GLFW_CURSOR, gMouseCaptured ? GLFW_CURSOR_DISABLED : GLFW_CURSOR_NORMAL);
@@ -316,6 +343,8 @@ int main(int argc, char** argv) {
     glfwSetCursorPosCallback(window, mouseCallback);
     glfwSetScrollCallback(window, scrollCallback);
     glfwSetKeyCallback(window, keyCallback);
+    glfwSetWindowFocusCallback(window, windowFocusCallback);
+    disableWindowIME(window);
 
     if (!captureDemo) {
         glfwSetInputMode(window, GLFW_CURSOR, GLFW_CURSOR_DISABLED);
@@ -440,6 +469,12 @@ int main(int argc, char** argv) {
     float currentFPS = 60.0f;
     float walkCycle = 0.0f;
 
+    float playerFeetY = map.getFloorHeight(gCamera.Position.x, gCamera.Position.z);
+    float verticalVel = 0.0f;
+    bool isGrounded = true;
+    constexpr float GRAVITY = -15.5f;
+    constexpr float JUMP_SPEED = 4.9f;
+
     while (!glfwWindowShouldClose(window)) {
         double now = glfwGetTime();
         float dt = static_cast<float>(now - lastTime);
@@ -449,6 +484,10 @@ int main(int argc, char** argv) {
         if (gRequestRegen) {
             gRequestRegen = false;
             rebuildWorld(nextRandomSeed());
+            playerFeetY = map.getFloorHeight(gCamera.Position.x, gCamera.Position.z);
+            verticalVel = 0.0f;
+            isGrounded = true;
+            gRequestJump = false;
         }
 
         // First-person horizontal WASD movement projected onto XZ plane
@@ -475,17 +514,51 @@ int main(int argc, char** argv) {
             gCamera.Position.x = resolvedXZ.x;
             gCamera.Position.z = resolvedXZ.y;
 
-            walkCycle += dt * (sprinting ? 10.5f : 7.6f);
-        } else {
+            if (isGrounded) {
+                walkCycle += dt * (sprinting ? 10.5f : 7.6f);
+            }
+        } else if (isGrounded) {
             // Subtle breathing idle sway
             walkCycle += dt * 1.4f;
         }
 
-        // Strictly anchor camera Y to continuous floor height (handles ramps smoothly!) & clamp below ceiling
+        // Vertical jump physics + continuous ramp ground tracking + strict ceiling clamp
         float floorY = map.getFloorHeight(gCamera.Position.x, gCamera.Position.z);
         float ceilY  = map.getCeilingHeight(gCamera.Position.x, gCamera.Position.z);
-        float bob = isMoving ? (std::sin(walkCycle) * 0.036f) : (std::sin(walkCycle) * 0.008f);
-        gCamera.Position.y = glm::clamp(floorY + BackroomsMap::EYE_HEIGHT + bob,
+        float maxFeetY = ceilY - BackroomsMap::EYE_HEIGHT - 0.35f;
+
+        if (gRequestJump) {
+            gRequestJump = false;
+            if (isGrounded) {
+                verticalVel = JUMP_SPEED;
+                isGrounded = false;
+            }
+        }
+
+        if (isGrounded) {
+            playerFeetY = floorY;
+            verticalVel = 0.0f;
+        } else {
+            verticalVel += GRAVITY * dt;
+            playerFeetY += verticalVel * dt;
+
+            // Head-bump against ceiling (never clips through ceiling)
+            if (playerFeetY > maxFeetY) {
+                playerFeetY = maxFeetY;
+                if (verticalVel > 0.0f) verticalVel = 0.0f;
+            }
+            // Landing on floor / ramp
+            if (playerFeetY <= floorY) {
+                playerFeetY = floorY;
+                verticalVel = 0.0f;
+                isGrounded = true;
+            }
+        }
+
+        float bob = isGrounded
+            ? (isMoving ? (std::sin(walkCycle) * 0.036f) : (std::sin(walkCycle) * 0.008f))
+            : 0.0f;
+        gCamera.Position.y = glm::clamp(playerFeetY + BackroomsMap::EYE_HEIGHT + bob,
                                         floorY + 0.5f,
                                         ceilY - 0.35f);
 

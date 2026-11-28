@@ -38,6 +38,10 @@ target_link_libraries(BackroomsOpenGL PRIVATE
     OpenGL::GL
 )
 
+if (WIN32)
+    target_link_libraries(BackroomsOpenGL PRIVATE imm32)
+endif()
+
 if (MSVC)
     target_compile_options(BackroomsOpenGL PRIVATE /W3 /utf-8)
     target_compile_definitions(BackroomsOpenGL PRIVATE _CRT_SECURE_NO_WARNINGS NOMINMAX)
